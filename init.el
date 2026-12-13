@@ -122,12 +122,194 @@ See also: `package-archives'."
     (add-to-list 'recentf-exclude
                  (recentf-expand-file-name no-littering-etc-directory))))
 
+;;; Defaults
+
 (use-package emacs
   :preface
   (defcustom my-use-gbk-dos-coding-system nil
     "Non-nil means using GBK-DOS coding system."
     :type 'boolean
     :group 'convenience)
+
+  :init
+  ;; Handle large files
+  ;; https://emacs-china.org/t/topic/25811/9
+  (setq-default bidi-display-reordering nil)
+  (setq bidi-inhibit-bpa t
+        long-line-threshold 1000
+        large-hscroll-threshold 1000
+        large-file-warning-threshold (* 100 1000 1000)
+        syntax-wholeline-max 1000)
+
+  ;; Nice scrolling
+  (setq scroll-margin 0
+        scroll-conservatively 100000
+        scroll-preserve-screen-position 1)
+
+  ;; Use y/n instead of yes/no
+  (setq use-short-answers t)
+
+  ;; Repeating C-SPC after popping mark pops it again
+  (setq set-mark-command-repeat-pop t)
+
+  ;; Make mouse clicks more precise
+  (setq mouse-prefer-closest-glyph t)
+
+  ;; Indent with spaces
+  (setq-default indent-tabs-mode nil)
+
+  ;; Pass `C-u' to `recenter' to put point in the window's center
+  (setq next-error-recenter '(4))
+
+  ;; Do NOT make backups of files, not safe
+  ;; https://github.com/joedicastro/dotfiles/tree/master/emacs
+  (setq auto-save-default nil
+	make-backup-files nil)
+
+  ;; Enable dangerous commands
+  (put 'narrow-to-region 'disabled nil)
+  (put 'narrow-to-page 'disabled nil)
+  (put 'narrow-to-defun 'disabled nil)
+
+  (put 'upcase-region 'disabled nil)
+  (put 'downcase-region 'disabled nil)
+
+  (put 'erase-buffer 'disabled nil)
+
+  (when my-use-gbk-dos-coding-system
+    (add-to-list 'process-coding-system-alist
+                 '("[rR][gG]" . (utf-8 . gbk-dos))))
+
+  :custom
+  ;; Respect kinsoku rules when wrapping CJK text visually.
+  (word-wrap-by-category t)
+  :bind
+  (("C-c t f f" . toggle-frame-fullscreen)
+   ("C-c t f m" . toggle-frame-maximized)
+   ("C-c m x" . execute-extended-command)))
+
+;;; Files and windows
+
+(use-package files
+  :ensure nil
+  :preface
+  (declare-function shell-command-do-open "dired-aux" (files))
+  (declare-function tramp-file-name-with-sudo "tramp-cmds" (filename))
+
+  (defun my-copy-file-name ()
+    "Copy file name to clipboard."
+    (interactive)
+    (let ((filename (if (equal major-mode 'dired-mode)
+                        (directory-file-name default-directory)
+                      (buffer-file-name))))
+      (if filename
+          (progn
+            (kill-new (file-name-nondirectory filename))
+            (message "Copied `%s'." (file-name-nondirectory filename)))
+        (user-error "Current buffer is not attached to a file"))))
+
+  (defun my-browse-visited-file ()
+    "Open the file visited by the current buffer as a URL."
+    (interactive)
+    (if-let* ((file-name (buffer-file-name)))
+        (if (file-remote-p file-name)
+            (user-error "Cannot open remote file")
+          (browse-url-of-file file-name))
+      (user-error "Current buffer is not visiting a file")))
+
+  (defun my-open-externally (file)
+    "Open FILE or url using system's default application."
+    (interactive "sOpen externally: ")
+    (unless (string-match-p "\\`[a-z]+://" file)
+      (setq file (expand-file-name file)))
+    (message "Opening `%s' externally..." file)
+    (require 'dired-aux)
+    (shell-command-do-open (list file)))
+
+  (defun my-open-file-externally (file)
+    "Open FILE using system's default application."
+    (interactive "fOpen externally: ")
+    (my-open-externally file))
+
+  (defun my-delete-visited-file ()
+    "Delete the file visited by the current buffer and kill the buffer."
+    (interactive)
+    (unless (buffer-file-name)
+      (user-error "No file is currently being edited"))
+    (when (yes-or-no-p
+           (format-message "Really delete `%s'?"
+                           (file-name-nondirectory buffer-file-name)))
+      (delete-file (buffer-file-name))
+      (kill-buffer (current-buffer))))
+
+  (defun my-delete-file (file)
+    "Recursively delete files named FILE under `default-directory'."
+    (interactive "sFile name: ")
+    (let ((count 0))
+      (dolist (path
+               (directory-files-recursively
+                default-directory
+                (concat "\\`" (regexp-quote file) "\\'")))
+        (delete-file path)
+        (cl-incf count))
+      (message "%d file(s) named `%s' deleted." count file)))
+
+  (defun my-sudo-find-file (file)
+    "Open FILE as root."
+    (interactive "FOpen file as root: ")
+    (require 'tramp-cmds)
+    (find-file (tramp-file-name-with-sudo file)))
+
+  (defun my-sudo-edit-file ()
+    "Edit the current file or Dired directory as root."
+    (interactive)
+    (my-sudo-find-file
+     (or buffer-file-name
+         (when (derived-mode-p 'dired-mode 'wdired-mode)
+           default-directory)
+         (user-error "Current buffer is not visiting a file or directory"))))
+
+  :bind
+  (("C-c f b" . my-browse-visited-file)
+   ("C-c f c" . my-copy-file-name)
+   ("C-c f d" . my-delete-visited-file)
+   ("C-c f D" . my-delete-file)
+   ("C-c f o" . my-open-file-externally)
+   ("C-c f r" . rename-visited-file)
+   ("C-c f s" . my-sudo-edit-file)
+   ("C-c f S" . my-sudo-find-file)
+   ("C-c m e" . my-open-externally)))
+
+(use-package window
+  :ensure nil
+  :preface
+  (declare-function winner-undo "winner" ())
+
+  (defun my-toggle-full-window ()
+    "Toggle full view of selected window."
+    (interactive)
+    (if (window-parent)
+        (delete-other-windows)
+      (winner-undo)))
+
+  (defun my-set-window-margins (margin)
+    "Set the MARGIN of the current window."
+    (interactive "nMargin Value: ")
+    (set-window-margins (selected-window) margin margin))
+
+  :bind
+  (("C-c w f" . my-toggle-full-window)
+   ("C-c w r" . rotate-windows)
+   ("C-c w t" . window-layout-transpose)))
+
+;;; Network
+
+(use-package url-vars
+  :ensure nil
+  :preface
+  (defvar url-proxy-services)
+  (defvar socks-server)
+  (defvar socks-noproxy)
 
   (defcustom my-http-proxy "127.0.0.1:1080"
     "HTTP proxy."
@@ -140,6 +322,216 @@ See also: `package-archives'."
                  (integer :tag "Port"))
     :group 'convenience)
 
+  (defconst my--proxy-bypass-regexp
+    (rx bos (or "localhost" "127.0.0.1" "::1" "[::1]") eos)
+    "Match local hosts that bypass the HTTP and SOCKS proxies.")
+
+  (defun my--http-proxy ()
+    "Return the active HTTP or HTTPS proxy, if any."
+    (let ((services (bound-and-true-p url-proxy-services)))
+      (or (cdr (assoc "http" services))
+          (cdr (assoc "https" services)))))
+
+  (defun my--set-http-proxy (proxy)
+    "Set HTTP and HTTPS to use PROXY, or disable them if PROXY is nil."
+    (require 'url-vars)
+    (dolist (scheme '("http" "https"))
+      (setf (alist-get scheme url-proxy-services nil t #'equal) proxy)
+      (setenv (concat scheme "_proxy") (if proxy (format "http://%s" proxy) "")))
+    (let ((bypass (cons "no_proxy" my--proxy-bypass-regexp)))
+      (if proxy
+          (add-to-list 'url-proxy-services bypass)
+        (setq url-proxy-services (delete bypass url-proxy-services))))
+    (my-show-http-proxy))
+
+  (defun my-show-http-proxy ()
+    "Show the active HTTP/HTTPS proxy."
+    (interactive)
+    (if-let* ((proxy (my--http-proxy)))
+        (message "Current HTTP proxy is \"%s\"." proxy)
+      (message "No HTTP proxy.")))
+
+  (defun my-enable-http-proxy ()
+    "Enable HTTP/HTTPS proxy."
+    (interactive)
+    (my--set-http-proxy my-http-proxy))
+
+  (defun my-disable-http-proxy ()
+    "Disable HTTP/HTTPS proxy."
+    (interactive)
+    (my--set-http-proxy nil))
+
+  (defun my-toggle-http-proxy ()
+    "Toggle HTTP/HTTPS proxy."
+    (interactive)
+    (if (my--http-proxy)
+        (my-disable-http-proxy)
+      (my-enable-http-proxy)))
+
+  (defun my-show-socks-proxy ()
+    "Show SOCKS proxy."
+    (interactive)
+    (if (and (eq (bound-and-true-p url-gateway-method) 'socks)
+             (bound-and-true-p socks-server))
+        (message "Current SOCKS%d proxy is \"%s:%d\"."
+                 (cadddr socks-server)
+                 (cadr   socks-server)
+                 (caddr  socks-server))
+      (message "No SOCKS proxy.")))
+
+  (defun my-enable-socks-proxy ()
+    "Enable SOCKS proxy."
+    (interactive)
+    (require 'socks)
+    (let ((host (car my-socks-proxy))
+          (port (cadr my-socks-proxy)))
+      (setopt url-gateway-method 'socks
+              socks-server `("Default server" ,host ,port 5))
+      (add-to-list 'socks-noproxy my--proxy-bypass-regexp)
+      (setenv "all_proxy" (format "socks5://%s:%s" host port)))
+    (my-show-socks-proxy))
+
+  (defun my-disable-socks-proxy ()
+    "Disable SOCKS proxy."
+    (interactive)
+    (setopt url-gateway-method 'native)
+    (when (boundp 'socks-noproxy)
+      (setq socks-noproxy (delete my--proxy-bypass-regexp socks-noproxy)))
+    (setenv "all_proxy" "")
+    (my-show-socks-proxy))
+
+  (defun my-toggle-socks-proxy ()
+    "Toggle SOCKS proxy."
+    (interactive)
+    (if (eq (bound-and-true-p url-gateway-method) 'socks)
+        (my-disable-socks-proxy)
+      (my-enable-socks-proxy)))
+
+  :bind
+  (("C-c t p h" . my-toggle-http-proxy)
+   ("C-c t p H" . my-show-http-proxy)
+   ("C-c t p s" . my-toggle-socks-proxy)
+   ("C-c t p S" . my-show-socks-proxy)))
+
+(use-package browse-url
+  :defer t
+  :preface
+  (defcustom my-search-engine-alist
+    '((baidu         . "https://www.baidu.com/s?wd=")
+      (bilibili      . "https://search.bilibili.com/all?keyword=")
+      (bing          . "https://www.bing.com/search?q=")
+      (duckduckgo    . "https://www.duckduckgo.com/?q=")
+      (github        . "https://www.github.com/search?q=")
+      (google        . "https://www.google.com/search?q=")
+      (longman       . "https://www.ldoceonline.com/dictionary/")
+      (stackoverflow . "https://stackoverflow.com/search?q=")
+      (vocabulary    . "https://www.vocabulary.com/dictionary/")
+      (wikipedia     . "https://www.wikipedia.org/wiki/Special:Search?go=Go&search=")
+      (youtube       . "https://www.youtube.com/results?search_query=")
+      (zhihu         . "https://www.zhihu.com/search?type=content&q="))
+    "An alist of all the engines you can search by.
+Key is a symbol as the name, value is a plist specifying the search url."
+    :type '(alist :key-type symbol :value-type string)
+    :group 'convenience)
+
+  (defun my-search-online (&optional search-engine)
+    "Search a query or region if any by using SEARCH-ENGINE."
+    (interactive (list
+                  (completing-read "Choose a search engine: "
+                                   (mapcar #'car my-search-engine-alist))))
+    (let ((search-url (alist-get (intern search-engine)
+                                 my-search-engine-alist
+                                 nil nil #'equal)))
+      (browse-url
+       (concat search-url
+               (url-hexify-string
+                (if mark-active
+                    (buffer-substring-no-properties (region-beginning) (region-end))
+                  (read-string
+                   (message "%s Search: " (capitalize search-engine))))))))))
+
+;;; Search
+
+(use-package replace
+  :ensure nil
+  :preface
+  (defun my-occur-dwim ()
+    "Call `occur' with a sane default."
+    (interactive)
+    (let* ((default-input (if (use-region-p)
+                              (buffer-substring-no-properties
+                               (region-beginning)
+                               (region-end))
+                            (when-let* ((sym (thing-at-point 'symbol t)))
+                              (regexp-quote sym))))
+           (prompt (if default-input
+                       (format
+                        "List lines matching (default %s): "
+                        default-input)
+                     "List lines matching: ")))
+      (occur (read-regexp prompt default-input))))
+
+  :bind ("C-c m o" . my-occur-dwim))
+
+(use-package imenu
+  :bind ("C-c s i" . imenu))
+
+(use-package isearch
+  :ensure nil
+  :bind (:map isearch-mode-map
+              ("C-o" . isearch-occur)))
+
+;;; Miscellaneous commands
+
+(defun my-print-ascii-table (&optional arg)
+  "Print the ASCII table.
+
+Print character codes 0 through 255 by default.
+With a prefix ARG, prompt for the number of character codes to print."
+  (interactive "P")
+  (let ((num (if arg
+                 (read-number "Input a number: ")
+               256)))
+    (switch-to-buffer "*ASCII*")
+    (let ((inhibit-read-only t))
+      (erase-buffer)
+      (insert (format "Character codes from 0 to %d.\n" (1- num)))
+      (dotimes (i num)
+        (insert (format "%4d %c\n" i i))))
+    (special-mode)
+    (goto-char (point-min))))
+
+(defun my-pingan-emacs ()
+  "建议击毙, @平安 Emacs."
+  (interactive)
+  (message
+   (let ((list '()))
+     (mapatoms (lambda (sym)
+                 (when (special-form-p sym)
+                   (push sym list))))
+     (mapconcat (lambda (sym)
+                  (format "%s 平安" sym))
+                list
+                "，"))))
+
+(use-package ffap
+  :bind ("C-x C-o" . ffap))
+
+(use-package help
+  :ensure nil
+  :bind (:map help-map
+              ("A" . apropos)
+              ("C-f" . find-function)
+              ("C-k" . find-function-on-key)
+              ("C-v" . find-variable)
+              ("C-l" . find-library)
+              ("C-i" . info-display-manual)))
+
+;;; Editing
+
+(use-package simple
+  :ensure nil
+  :preface
   (defcustom my-pangu-spacing-excluded-puncuation
     "，。！？、；：‘’“”『』「」【】（）《》"
     "Excluded puncuation when pangu spacing buffer."
@@ -177,8 +569,6 @@ pangu-spacing. The excluded puncuation will be matched to group
 1 and group 2 will both be non-nil when a pangu space is needed."
     :type 'regexp
     :group 'convenience)
-
-  (declare-function shell-command-do-open "dired-aux" (files))
 
   (defun my-pangu-spacing-current-buffer ()
     "Pangu space current buffer."
@@ -240,247 +630,6 @@ When region is active, delete the blank lines in region only."
                                (point-min)
                                (point-max)))))
 
-  (defun my-toggle-full-window()
-    "Toggle full view of selected window."
-    (interactive)
-    (if (window-parent)
-        (delete-other-windows)
-      (winner-undo)))
-
-  (defun my-set-window-margins (margin)
-    "Set the MARGIN of the current window."
-    (interactive "nMargin Value: ")
-    (set-window-margins (selected-window) margin margin))
-
-  (defun my-show-http-proxy ()
-    "Show http/https proxy."
-    (interactive)
-    (if (bound-and-true-p url-proxy-services)
-        (message "Current HTTP proxy is \"%s\"." my-http-proxy)
-      (message "No HTTP proxy.")))
-
-  (defun my-enable-http-proxy ()
-    "Enable HTTP/HTTPS proxy."
-    (interactive)
-    (setopt url-proxy-services
-            `(("http" . ,my-http-proxy)
-              ("https" . ,my-http-proxy)
-              ("no_proxy" . "^\\(localhost\\|192.168.*\\|10.*\\)")))
-    (setenv "http_proxy" (format "http://%s" my-http-proxy))
-    (setenv "https_proxy" (format "http://%s" my-http-proxy))
-    (my-show-http-proxy))
-
-  (defun my-disable-http-proxy ()
-    "Disable HTTP/HTTPS proxy."
-    (interactive)
-    (setopt url-proxy-services nil)
-    (setenv "http_proxy" "")
-    (setenv "https_proxy" "")
-    (my-show-http-proxy))
-
-  (defun my-toggle-http-proxy ()
-    "Toggle HTTP/HTTPS proxy."
-    (interactive)
-    (if (bound-and-true-p url-proxy-services)
-        (my-disable-http-proxy)
-      (my-enable-http-proxy)))
-
-  (defun my-show-socks-proxy ()
-    "Show SOCKS proxy."
-    (interactive)
-    (if (eq url-gateway-method 'socks)
-        (message "Current SOCKS%d proxy is \"%s:%d\"."
-                 (cadddr socks-server)
-                 (cadr   socks-server)
-                 (caddr  socks-server))
-      (message "No SOCKS proxy.")))
-
-  (defun my-enable-socks-proxy ()
-    "Enable SOCKS proxy."
-    (interactive)
-    (require 'socks)
-    (let ((host (car my-socks-proxy))
-          (port (cadr my-socks-proxy)))
-      (setopt url-gateway-method 'socks
-              socks-server `("Default server" ,host ,port 5)
-              socks-noproxy '("localhost"))
-      (setenv "all_proxy" (format "socks5://%s:%s" host port)))
-    (my-show-socks-proxy))
-
-  (defun my-disable-socks-proxy ()
-    "Disable SOCKS proxy."
-    (interactive)
-    (setopt url-gateway-method 'native)
-    (setenv "all_proxy" "")
-    (my-show-socks-proxy))
-
-  (defun my-toggle-socks-proxy ()
-    "Toggle SOCKS proxy."
-    (interactive)
-    (if (eq url-gateway-method 'socks)
-        (my-disable-socks-proxy)
-      (my-enable-socks-proxy)))
-
-  (defcustom my-search-engine-alist
-    '((baidu         . "https://www.baidu.com/s?wd=")
-      (bilibili      . "https://search.bilibili.com/all?keyword=")
-      (bing          . "https://www.bing.com/search?q=")
-      (duckduckgo    . "https://www.duckduckgo.com/?q=")
-      (github        . "https://www.github.com/search?q=")
-      (google        . "https://www.google.com/search?q=")
-      (longman       . "https://www.ldoceonline.com/dictionary/")
-      (stackoverflow . "https://stackoverflow.com/search?q=")
-      (vocabulary    . "https://www.vocabulary.com/dictionary/")
-      (wikipedia     . "https://www.wikipedia.org/wiki/Special:Search?go=Go&search=")
-      (youtube       . "https://www.youtube.com/results?search_query=")
-      (zhihu         . "https://www.zhihu.com/search?type=content&q="))
-    "An alist of all the engines you can search by.
-Key is a symbol as the name, value is a plist specifying the search url."
-    :type '(alist :key-type symbol :value-type string)
-    :group 'convenience)
-
-  (defun my-search-online (&optional search-engine)
-    "Search a query or region if any by using SEARCH-ENGINE."
-    (interactive (list
-                  (completing-read "Choose a search engine: "
-                                   (mapcar #'car my-search-engine-alist))))
-    (let ((search-url (alist-get (intern search-engine)
-                                 my-search-engine-alist
-                                 nil nil #'equal)))
-      (browse-url
-       (concat search-url
-               (url-hexify-string
-                (if mark-active
-                    (buffer-substring-no-properties (region-beginning) (region-end))
-                  (read-string
-                   (message "%s Search: " (capitalize search-engine)))))))))
-
-  (defun my-rename-this-file (&optional arg)
-    "Rename both current buffer and file.
-With a prefix ARG, rename based on current name."
-    (interactive "P")
-    (let ((filename (buffer-file-name)))
-      (unless filename
-        (user-error "Buffer `%s' is not visiting a file" filename))
-      (let ((new-name (read-string
-                       "New name: "
-                       (when arg (file-name-nondirectory filename)))))
-        (when (file-exists-p filename)
-          (rename-file filename new-name +1))
-        (set-visited-file-name new-name)
-        (rename-buffer new-name))
-      (save-buffer)))
-
-  (defun my-copy-file-name ()
-    "Copy file name to clipboard."
-    (interactive)
-    (let ((filename (if (equal major-mode 'dired-mode)
-                        (directory-file-name default-directory)
-                      (buffer-file-name))))
-      (if filename
-          (progn
-            (kill-new (file-name-nondirectory filename))
-            (message "Copied `%s'." (file-name-nondirectory filename)))
-        (user-error "Current buffer is not attached to a file"))))
-
-  (defun my-browse-this-file ()
-    "Open current file as a URL using `browse-url'."
-    (interactive)
-    (if-let* ((file-name (buffer-file-name)))
-        (if (file-remote-p file-name)
-            (user-error "Cannot open remote file")
-          (browse-url-of-file file-name))
-      (user-error "Current buffer is not visiting a file")))
-
-  (defun my-open-externally (file)
-    "Open FILE or url using system's default application."
-    (interactive "sOpen externally: ")
-    (unless (string-match-p "\\`[a-z]+://" file)
-      (setq file (expand-file-name file)))
-    (message "Opening `%s' externally..." file)
-    (require 'dired-aux)
-    (shell-command-do-open (list file)))
-
-  (defun my-open-file-externally (file)
-    "Open FILE using system's default application."
-    (interactive "fOpen externally: ")
-    (my-open-externally file))
-
-  (defun my-delete-this-file ()
-    "Delete current file, and kill the buffer."
-    (interactive)
-    (unless (buffer-file-name)
-      (user-error "No file is currently being edited"))
-    (when (yes-or-no-p
-           (format-message "Really delete `%s'?"
-                           (file-name-nondirectory buffer-file-name)))
-      (delete-file (buffer-file-name))
-      (kill-this-buffer)))
-
-  (defun my-delete-file (file)
-    "Recursively delete files named FILE under `default-directory'."
-    (interactive "sFile name: ")
-    (let ((count 0))
-      (dolist (path
-               (directory-files-recursively
-                default-directory
-                (concat "\\`" (regexp-quote file) "\\'")))
-        (delete-file path)
-        (cl-incf count))
-      (message "%d file(s) named `%s' deleted." count file)))
-
-  (defun my--sudo-file-path (file)
-    "Get FILE's path with sudo."
-    (let ((host (or (file-remote-p file 'host) "localhost")))
-      (concat "/" (when (file-remote-p file)
-                    (concat (file-remote-p file 'method) ":"
-                            (if-let* ((user (file-remote-p file 'user)))
-                                (concat user "@" host)
-                              host)
-                            "|"))
-              "sudo:root@" host
-              ":" (or (file-remote-p file 'localname)
-                      file))))
-
-  (defun my-sudo-edit-file ()
-    "Edit current file as root."
-    (interactive)
-    (find-file
-     (my--sudo-file-path
-      (or buffer-file-name
-          (when (or (derived-mode-p 'dired-mode)
-                    (derived-mode-p 'wdired-mode))
-            default-directory)))))
-
-  (defun my-sudo-find-file (file)
-    "Open FILE as root."
-    (interactive "FOpen file as root: ")
-    (find-file (my--sudo-file-path file)))
-
-  (defun my-toggle-selective-display (column)
-    "Quick and dirty code folding with COLUMN.
-
-URL `https://emacs.wordpress.com/2007/01/16/quick-and-dirty-code-folding/'"
-    (interactive "P")
-    (set-selective-display
-     (if selective-display nil (or column 1))))
-
-  (defun my-occur-dwim ()
-    "Call `occur' with a sane default."
-    (interactive)
-    (let* ((default-input (if (use-region-p)
-                              (buffer-substring-no-properties
-                               (region-beginning)
-                               (region-end))
-                            (when-let* ((sym (thing-at-point 'symbol t)))
-                              (regexp-quote sym))))
-           (prompt (if default-input
-                       (format
-                        "List lines matching (default %s): "
-                        default-input)
-                     "List lines matching: ")))
-      (occur (read-regexp prompt default-input))))
-
   (defun my-hide-dos-eol ()
     "Do not show CR in files with mixed UNIX and DOS line endings."
     (interactive)
@@ -496,45 +645,13 @@ URL `https://emacs.wordpress.com/2007/01/16/quick-and-dirty-code-folding/'"
       (while (search-forward (string ?\C-m) nil t)
         (replace-match "" nil t))))
 
-  (defun my-load-theme (x)
-    "Disable current theme and load theme X."
-    (interactive (list
-                  (completing-read
-                   "Choose a theme: "
-                   (mapcar #'symbol-name (custom-available-themes)))))
-    (let ((enabled-themes (copy-sequence custom-enabled-themes)))
-      (condition-case err
-          (progn
-            (mapc #'disable-theme custom-enabled-themes)
-            (load-theme (intern x) t))
-        (error
-         (mapc #'disable-theme custom-enabled-themes)
-         (mapc (lambda (theme) (load-theme theme t))
-               (reverse enabled-themes))
-         (message "Problem loading theme %s: %s"
-                  x (error-message-string err))))))
+  (defun my-toggle-selective-display (column)
+    "Quick and dirty code folding with COLUMN.
 
-  (defun my-load-default-theme ()
-    "Load default Emacs theme."
-    (interactive)
-    (mapc #'disable-theme custom-enabled-themes))
-
-  (defun my-kill-other-buffers-without-special-ones ()
-    "Kill all buffers but the current one, while not messing with special ones."
-    (interactive)
-    (when (y-or-n-p "Kill all buffers but current with special ones? ")
-      (seq-do #'kill-buffer
-              (remove
-               (current-buffer)
-               (seq-filter #'buffer-file-name (buffer-list))))))
-
-  (defun my-kill-other-buffers-with-special-ones ()
-    "Kill all other buffers, including special buffers.
-
-URL `https://stackoverflow.com/questions/3417438/closing-all-other-buffers-in-emacs'"
-    (interactive)
-    (when (y-or-n-p "Kill all buffers but current one? ")
-      (mapc #'kill-buffer (remq (current-buffer) (buffer-list)))))
+URL `https://emacs.wordpress.com/2007/01/16/quick-and-dirty-code-folding/'"
+    (interactive "P")
+    (set-selective-display
+     (if selective-display nil (or column 1))))
 
   (defun my-insert-date (&optional arg)
     "Insert current date at point.
@@ -546,12 +663,13 @@ argument ARG, use common timestamp.
 With a `\\[universal-argument] \\[universal-argument] \
 \\[universal-argument]' prefix argument ARG, use locale's timestamp."
     (interactive "P")
-    (let ((format (cond
-                   ((not arg) "%FT%T%z")
-                   ((equal arg '(4)) "%s")
-                   ((equal arg '(16)) "%a %b %e %T %Y %z")
-                   ((equal arg '(64)) "%c"))))
-      (insert (format-time-string format))))
+    (insert (format-time-string
+             (pcase arg
+               ('nil "%FT%T%z")
+               ('(4) "%s")
+               ('(16) "%a %b %e %T %Y %z")
+               ('(64) "%c")
+               (_ (user-error "Use up to three universal arguments"))))))
 
   (defun my-insert-user-information (arg)
     "Insert user information at point.
@@ -561,167 +679,17 @@ With a `\\[universal-argument]' prefix argument ARG, insert email only.
 With a `\\[universal-argument] \\[universal-argument]' prefix \
 argument ARG, insert name only."
     (interactive "P")
-    (let ((format (cond
-                   ((not arg) (concat user-full-name " <"
-                                      user-mail-address ">"))
-                   ((equal arg '(4)) user-mail-address)
-                   ((equal arg '(16)) user-full-name))))
-      (insert format)))
-
-  (defun my-print-ascii-table (&optional arg)
-    "Print the ASCII table.
-
-Print character codes 0 through 255 by default.
-With a prefix ARG, prompt for the number of character codes to print."
-    (interactive "P")
-    (let ((num (if arg
-                   (read-number "Input a number: ")
-                 256)))
-      (switch-to-buffer "*ASCII*")
-      (let ((inhibit-read-only t))
-        (erase-buffer)
-        (insert (format "Character codes from 0 to %d.\n" (1- num)))
-        (dotimes (i num)
-          (insert (format "%4d %c\n" i i))))
-      (special-mode)
-      (goto-char (point-min))))
-
-  (defun my-pingan-emacs ()
-    "建议击毙, @平安 Emacs."
-    (interactive)
-    (message
-     (let ((list '()))
-       (mapatoms (lambda (sym)
-                   (when (special-form-p sym)
-                     (push sym list))))
-       (mapconcat (lambda (sym)
-                    (format "%s 平安" sym))
-                  list
-                  "，"))))
+    (insert (pcase arg
+              ('nil (format "%s <%s>" user-full-name user-mail-address))
+              ('(4) user-mail-address)
+              ('(16) user-full-name)
+              (_ (user-error "Use up to two universal arguments")))))
 
   (defun my--pulse-highlight-region (fn beg end &rest args)
     "Momentarily highlight the region between BEG and END."
     (pulse-momentary-highlight-region beg end)
     (apply fn beg end args))
 
-  :init
-  ;; Handle large files
-  ;; https://emacs-china.org/t/topic/25811/9
-  (setq bidi-display-reordering nil
-	bidi-inhibit-bpa t
-	long-line-threshold 1000
-	large-hscroll-threshold 1000
-        large-file-warning-threshold (* 100 1000 1000)
-	syntax-wholeline-max 1000)
-
-  ;; Nice scrolling
-  (setq scroll-margin 0
-        scroll-conservatively 100000
-        scroll-preserve-screen-position 1)
-
-  ;; Use y/n instead of yes/no
-  (setq use-short-answers t)
-
-  ;; Repeating C-SPC after popping mark pops it again
-  (setq set-mark-command-repeat-pop t)
-
-  ;; Make mouse clicks more precise
-  (setq mouse-prefer-closest-glyph t)
-
-  ;; Indent with spaces
-  (setq-default indent-tabs-mode nil)
-
-  ;; Pass `C-u' to `recenter' to put point in the window's center
-  (setq next-error-recenter '(4))
-
-  ;; Do NOT make backups of files, not safe
-  ;; https://github.com/joedicastro/dotfiles/tree/master/emacs
-  (setq auto-save-default nil
-	make-backup-files nil)
-
-  ;; Enable dangerous commands
-  (put 'narrow-to-region 'disabled nil)
-  (put 'narrow-to-page 'disabled nil)
-  (put 'narrow-to-defun 'disabled nil)
-
-  (put 'upcase-region 'disabled nil)
-  (put 'downcase-region 'disabled nil)
-
-  (put 'erase-buffer 'disabled nil)
-
-  (when my-use-gbk-dos-coding-system
-    (add-to-list 'process-coding-system-alist
-                 '("[rR][gG]" . (utf-8 . gbk-dos))))
-
-  (advice-add 'kill-ring-save :around #'my--pulse-highlight-region)
-
-  :custom
-
-  ;; Respect kinsoku rules when wrapping CJK text visually.
-  (word-wrap-by-category t)
-
-  :bind
-
-  (("C-c f b"   . my-browse-this-file)
-   ("C-c f c"   . my-copy-file-name)
-   ("C-c f d"   . my-delete-this-file)
-   ("C-c f D"   . my-delete-file)
-   ("C-c f o"   . my-open-file-externally)
-   ("C-c f r"   . my-rename-this-file)
-   ("C-c f s"   . my-sudo-edit-file)
-   ("C-c f S"   . my-sudo-find-file)
-   ("C-c s i"   . imenu)
-   ("C-c s g"   . grep)
-   ("C-c t f f" . toggle-frame-fullscreen)
-   ("C-c t f m" . toggle-frame-maximized)
-   ("C-c t j"   . toggle-truncate-lines)
-   ("C-c t k"   . visual-line-mode)
-   ("C-c t p h" . my-toggle-http-proxy)
-   ("C-c t p H" . my-show-http-proxy)
-   ("C-c t p s" . my-toggle-socks-proxy)
-   ("C-c t p S" . my-show-socks-proxy)
-   ("C-c t t"   . load-theme)
-   ("C-c w f"   . my-toggle-full-window)
-   ("C-c w r"   . rotate-windows)
-   ("C-c w t"   . window-layout-transpose)
-   ("C-c m 1"   . my-insert-date)
-   ("C-c m 2"   . my-insert-user-information)
-   ("C-c m d"   . my-delete-blank-lines)
-   ("C-c m D"   . my-delete-visual-blank-lines)
-   ("C-c m e"   . my-open-externally)
-   ("C-c m h"   . my-toggle-selective-display)
-   ("C-c m o"   . my-occur-dwim)
-   ("C-c m k"   . my-kill-other-buffers-without-special-ones)
-   ("C-c m K"   . my-kill-other-buffers-with-special-ones)
-   ("C-c m t"   . my-load-theme)
-   ("C-c m T"   . my-load-default-theme)
-   ("C-c m p"   . my-pangu-spacing-current-buffer)
-   ("C-c m x"   . execute-extended-command)))
-
-(use-package ffap
-  :bind ("C-x C-o" . ffap))
-
-(use-package help
-  :ensure nil
-  :bind (:map help-map
-              ("A" . apropos)
-              ("C-f" . find-function)
-              ("C-k" . find-function-on-key)
-              ("C-v" . find-variable)
-              ("C-l" . find-library)
-              ("C-i" . info-display-manual)))
-
-(use-package isearch
-  :ensure nil
-  :bind
-  (("C-M-s" . isearch-forward-regexp)
-   ("C-M-r" . isearch-backward-regexp)
-   (:map isearch-mode-map
-         ("C-o" . isearch-occur))))
-
-(use-package simple
-  :ensure nil
-  :preface
   (defun my--delete-indentation-chinese (fn &rest args)
     "Add Chinese characters support for `fixup-whitespace'.
 
@@ -737,9 +705,18 @@ called from `delete-indentation'."
                      (insert ?\s))))))
       (apply fn args)))
   :config
+  (advice-add 'kill-ring-save :around #'my--pulse-highlight-region)
   (advice-add 'delete-indentation :around #'my--delete-indentation-chinese)
   :bind
-  (;; Zero width space
+  (("C-c t j" . toggle-truncate-lines)
+   ("C-c t k" . visual-line-mode)
+   ("C-c m 1" . my-insert-date)
+   ("C-c m 2" . my-insert-user-information)
+   ("C-c m d" . my-delete-blank-lines)
+   ("C-c m D" . my-delete-visual-blank-lines)
+   ("C-c m h" . my-toggle-selective-display)
+   ("C-c m p" . my-pangu-spacing-current-buffer)
+   ;; Zero width space
    ("C-c 8 z" . (lambda () (interactive) (insert-char #x200b)))
    ;; Ideographic space
    ("C-c 8 i" . (lambda () (interactive) (insert-char #x3000)))
@@ -849,8 +826,59 @@ called from `delete-indentation'."
   :defer t
   :config (cl-pushnew 'tramp-own-remote-path tramp-remote-path))
 
+;;; Buffers
+
 (use-package ibuffer
-  :bind ([remap list-buffers] . ibuffer)
+  :preface
+  (defvar ibuffer-saved-filter-groups)
+
+  (defun my-kill-other-buffers-without-special-ones ()
+    "Kill all buffers but the current one, while not messing with special ones."
+    (interactive)
+    (when (y-or-n-p "Kill all buffers but current with special ones? ")
+      (seq-do #'kill-buffer
+              (remove
+               (current-buffer)
+               (seq-filter #'buffer-file-name (buffer-list))))))
+
+  (defun my-kill-other-buffers-with-special-ones ()
+    "Kill all other buffers, including special buffers.
+
+URL `https://stackoverflow.com/questions/3417438/closing-all-other-buffers-in-emacs'"
+    (interactive)
+    (when (y-or-n-p "Kill all buffers but current one? ")
+      (mapc #'kill-buffer (remq (current-buffer) (buffer-list)))))
+
+  (defun my--ibuffer-vc-state ()
+    "Return the VC state of the current file, if available."
+    (ignore-errors (vc-state buffer-file-name)))
+
+  (defun my--ibuffer-filter-groups ()
+    "Group buffers by major mode, then collect remaining modified buffers."
+    (let ((ignored '(Buffer-menu-mode compilation-mode minibuffer-inactive-mode
+                     ibuffer-mode magit-process-mode messages-buffer-mode
+                     fundamental-mode completion-list-mode help-mode Info-mode))
+          (groups '(("Modified" (predicate buffer-modified-p (current-buffer)))))
+          (modes (mapcar (lambda (buffer) (buffer-local-value 'major-mode buffer))
+                         (buffer-list (selected-frame)))))
+      (dolist (mode (cl-remove-duplicates modes) groups)
+        (unless (memq mode ignored)
+          (let ((name (string-remove-suffix "-mode" (symbol-name mode))))
+            (push (list (capitalize name) (cons 'mode mode)) groups))))))
+
+  (defun my--ibuffer-default-groups
+      (fn &optional other-window name qualifiers noselect shrink groups formats)
+    "Call FN with fresh Ibuffer groups unless GROUPS were supplied."
+    (unless groups
+      (require 'ibuf-ext)
+      (setq groups (my--ibuffer-filter-groups))
+      (setf (alist-get "default" ibuffer-saved-filter-groups nil nil #'equal) groups))
+    (funcall fn other-window name qualifiers noselect shrink groups formats))
+
+  :bind
+  (([remap list-buffers] . ibuffer)
+   ("C-c m k" . my-kill-other-buffers-without-special-ones)
+   ("C-c m K" . my-kill-other-buffers-with-special-ones))
   :custom
   (ibuffer-expert t)
   (ibuffer-show-empty-filter-groups nil)
@@ -867,35 +895,11 @@ called from `delete-indentation'."
            (vc-status 16 16 :left)
            " "
            filename-and-process)))
-  :commands (ibuffer-switch-to-saved-filter-groups)
-  :defines (ibuffer-saved-filter-groups)
-  :functions (my--ibuffer-get-major-modes-list
-              my--ibuffer-generate-filter-groups-alist
-              ibuffer-vc--status-string
-              ibuffer-vc--state)
-  :hook
-  (ibuffer-mode . (lambda ()
-                    (ibuffer-switch-to-saved-filter-groups "default")))
-  ;; Update filter group when calling `ibuffer'
-  (ibuffer . my--ibuffer-generate-filter-groups-by-major-mode)
   :config
-  ;; Display vc status info in the ibuffer list
-  (defun ibuffer-vc--state (file)
-    "Return the `vc-state' for FILE, or `nil' if unregistered."
-    (ignore-errors (vc-state file)))
-
-  (defun ibuffer-vc--status-string ()
-    "Return a short string to represent the current buffer's status."
-    (when buffer-file-name
-      (let ((state (ibuffer-vc--state buffer-file-name)))
-        (if state
-            (symbol-name state)
-          "-"))))
-
   (define-ibuffer-column vc-status-mini
     (:name "V")
     (if buffer-file-name
-        (let ((state (ibuffer-vc--state buffer-file-name)))
+        (let ((state (my--ibuffer-vc-state)))
           (cond
            ((eq 'added state) "A")
            ((eq 'removed state) "D")
@@ -909,53 +913,14 @@ called from `delete-indentation'."
 
   (define-ibuffer-column vc-status
     (:name "VC status")
-    (ibuffer-vc--status-string))
+    (when buffer-file-name
+      (if-let* ((state (my--ibuffer-vc-state)))
+          (symbol-name state)
+        "-")))
 
-  (defun my--ibuffer-get-major-modes-list ()
-    "Get all major modes based on opened buffers."
-    (mapcar
-     (lambda (buffer)
-       (buffer-local-value 'major-mode (get-buffer buffer)))
-     (buffer-list (selected-frame))))
+  (advice-add 'ibuffer :around #'my--ibuffer-default-groups))
 
-  (defun my--ibuffer-generate-filter-groups-alist (mm-list result-list)
-    "Create an alist of filtering groups to switch between."
-    (if mm-list
-        (let* ((cur-mm (car mm-list))
-               (next-res-list-el `(,(capitalize
-                                     ;; Trim `-mode' string
-                                     (substring (symbol-name cur-mm) 0 -5))
-                                   (mode . ,cur-mm))))
-          (my--ibuffer-generate-filter-groups-alist
-           (cdr mm-list) (cons next-res-list-el result-list)))
-      result-list))
-
-  (defun my--ibuffer-generate-filter-groups-by-major-mode ()
-    "Generate `ibuffer-saved-filter-groups' by major mode."
-    (let* ((ignore-modes '(Buffer-menu-mode
-                           compilation-mode
-                           minibuffer-inactive-mode
-                           ibuffer-mode
-                           magit-process-mode
-                           messages-buffer-mode
-                           fundamental-mode
-                           completion-list-mode
-                           help-mode
-                           Info-mode))
-           (groups
-            (list
-             (cons "default"
-                   (my--ibuffer-generate-filter-groups-alist
-                    ;; Created by major mode
-                    (cl-set-difference
-                     (cl-remove-duplicates
-                      (my--ibuffer-get-major-modes-list))
-                     ignore-modes)
-                    ;; Manually created
-                    '(("Modified" (predicate buffer-modified-p
-                                             (current-buffer)))))))))
-      (setq ibuffer-saved-filter-groups groups)
-      (ibuffer-switch-to-saved-filter-groups "default"))))
+;;; Utilities
 
 (use-package epg
   :defer t
@@ -991,7 +956,7 @@ called from `delete-indentation'."
 (use-package ediff
   :defer t
   :custom
-  (ediff-split-window-function #'split-window-horizontally)
+  (ediff-split-window-function #'split-window-right)
   (ediff-window-setup-function #'ediff-setup-windows-plain))
 
 (use-package project
@@ -1000,22 +965,19 @@ called from `delete-indentation'."
   :defer t
   :config
   (require 'keymap)
-  (require 'cl-seq)
-
-  (keymap-substitute project-prefix-map #'project-find-regexp #'consult-ripgrep)
-  (cl-nsubstitute-if
-   '(consult-ripgrep "Find regexp")
-   (pcase-lambda (`(,cmd _)) (eq cmd #'project-find-regexp))
-   project-switch-commands)
-
-  (keymap-substitute project-prefix-map #'project-find-file #'consult-fd)
-  (cl-nsubstitute-if
-   '(consult-fd "Find file")
-   (pcase-lambda (`(,cmd _)) (eq cmd #'project-find-file))
-   project-switch-commands)
-
-  (keymap-set project-prefix-map "m" #'magit-project-status)
-  (add-to-list 'project-switch-commands '(magit-project-status "Magit") t))
+  (let ((replacements '((project-find-regexp . consult-ripgrep)
+                        (project-find-file . consult-fd))))
+    (dolist (pair replacements)
+      (keymap-substitute project-prefix-map (car pair) (cdr pair)))
+    (when (listp project-switch-commands)
+      (setq project-switch-commands
+            (mapcar (lambda (entry)
+                      (if-let* ((command (alist-get (car entry) replacements)))
+                          (cons command (cdr entry))
+                        entry))
+                    project-switch-commands))
+      (add-to-list 'project-switch-commands '(magit-project-status "Magit") t)))
+  (keymap-set project-prefix-map "m" #'magit-project-status))
 
 (use-package tab-bar
   :defer t
@@ -1031,6 +993,7 @@ called from `delete-indentation'."
                     "dired"
                     (&optional localp arg filter distinguish-one-marked error))
   (declare-function dired-dwim-target-directory "dired-aux" ())
+  (declare-function dired-rename-file "dired-aux" (file newname ok-if-already-exists))
 
   (defun my--ediff-restore-window-configuration (configuration)
     "Restore window CONFIGURATION after the current Ediff session."
@@ -1061,7 +1024,7 @@ URL `https://oremacs.com/2017/03/18/dired-ediff/'."
               (ediff-files file2 file1 startup-hooks)
             (ediff-files file1 file2 startup-hooks))))
        (t
-        (user-error "Mark more than 2 files")))))
+        (user-error "Mark at most two files")))))
 
   (defun my-dired-cycle-space-underscore-hyphen ()
     "Cycle marked files name between space, hyphen and underscore."
@@ -1078,7 +1041,7 @@ URL `https://oremacs.com/2017/03/18/dired-ediff/'."
                ((string-match-p "_" name)
                 (replace-regexp-in-string "_" " " name)))))
         (when new-name
-          (rename-file file (expand-file-name new-name directory)))))
+          (dired-rename-file file (expand-file-name new-name directory) nil))))
     (revert-buffer))
 
   :bind
@@ -1159,12 +1122,9 @@ property, all properties in any strings, as well as all `:eval' and
     '(" %l:%C ")
     "Line and column numbers.")
 
-  ;; File info: percentage, remote, size
   (my-defvar-risky my--mode-line-file-info
-    '((:propertize "%p" 'face nil)
-      (:propertize "%@" 'face nil)
-      (:propertize "%I" 'face nil))
-    "File position, remote indicator, and size.")
+    '("%p " "%I")
+    "File position and size.")
 
   ;; Modes: major mode, process, narrow...
   (my-defvar-risky my--mode-line-modes
@@ -1207,15 +1167,7 @@ mouse-3: Toggle minor modes"
   (setq-default mode-line-format
                 (list "%e"
                       my-mode-line-format-left
-                      '(:eval
-                        (let ((mode-line-right-width
-                               (string-width
-                                (format-mode-line my-mode-line-format-right))))
-                          (propertize
-                           " "
-                           'display
-                           `((space :align-to (- right
-                                                 ,mode-line-right-width))))))
+                      'mode-line-format-right-align
                       my-mode-line-format-right)))
 
 ;;; GUI
@@ -1515,11 +1467,17 @@ sexp before point and insert output into current position."
               ("C-c C-x C-j" . fennel-repl)))
 
 (use-package fsharp-ts-mode
-  :hook
-  (fsharp-ts-mode . fsharp-ts-repl-minor-mode)
-  (fsharp-ts-mode . fsharp-ts-dotnet-mode)
-  :bind (:map fsharp-ts-mode-map
-              ("C-c C-x C-j" . run-fsharp)))
+  :defer t)
+
+(use-package fsharp-ts-repl
+  :ensure nil
+  :hook (fsharp-ts-mode . fsharp-ts-repl-minor-mode)
+  :bind (:map fsharp-ts-repl-minor-mode-map
+              ("C-c C-x C-j" . fsharp-ts-repl-switch-to-repl)))
+
+(use-package fsharp-ts-dotnet
+  :ensure nil
+  :hook (fsharp-ts-mode . fsharp-ts-dotnet-mode))
 
 (use-package fsharp-ts-eglot
   :ensure nil
@@ -1537,10 +1495,12 @@ sexp before point and insert output into current position."
   :ensure nil
   :commands fsharp-ts-lens-mode
   :preface
+  (declare-function eglot-managed-p "eglot" ())
+
   (defun my--fsharp-ts-lens-setup ()
     "Enable F# type lenses while Eglot manages the buffer."
     (when (derived-mode-p 'fsharp-ts-mode 'fsharp-ts-signature-mode)
-      (fsharp-ts-lens-mode (if eglot-managed-mode 1 -1))))
+      (fsharp-ts-lens-mode (if (eglot-managed-p) 1 -1))))
   :hook (eglot-managed-mode . my--fsharp-ts-lens-setup))
 
 (use-package haskell-ts-mode
@@ -1549,20 +1509,10 @@ sexp before point and insert output into current position."
               ("C-c C-x C-j" . run-haskell))
   :config
   (my--treesit-ensure-grammar 'haskell '("https://github.com/tree-sitter/tree-sitter-haskell"))
-
-  (with-eval-after-load 'eglot
-    (add-to-list 'eglot-server-programs
-                 '(haskell-ts-mode . ("haskell-language-server-wrapper" "--lsp"))))
   :mode "\\.hs\\'")
 
 (use-package js
   :custom (js-indent-level 2)
-  :config
-  (with-eval-after-load 'eglot
-    (add-to-list 'eglot-server-programs
-                 '(((js-mode :language-id "javascript")
-                    (js-ts-mode :language-id "javascript"))
-                   . ("tsc" "--lsp" "--stdio"))))
   :mode (("\\.[cm]js\\'" . javascript-mode)
          ("\\.jsonc\\'" . js-json-mode)))
 
@@ -1575,45 +1525,46 @@ sexp before point and insert output into current position."
 
 (use-package kotlin-ts-mode
   :if (treesit-available-p)
-  :bind (("C-c C-t C-c" . kotlin-ts-mode-run-current-test-class)
-         ("C-c C-t C-f" . kotlin-ts-mode-run-current-test-function)
-         ("C-c C-t C-t" . kotlin-ts-mode-goto-test-file))
+  :bind (:map kotlin-ts-mode-map
+              ("C-c C-t C-c" . kotlin-ts-mode-run-current-test-class)
+              ("C-c C-t C-f" . kotlin-ts-mode-run-current-test-function)
+              ("C-c C-t C-t" . kotlin-ts-mode-goto-test-file))
   :config
   (my--treesit-ensure-grammar 'kotlin '("https://github.com/fwcd/tree-sitter-kotlin"))
-
-  (with-eval-after-load 'eglot
-    (add-to-list 'eglot-server-programs
-                 '(kotlin-ts-mode . ("kotlin-lsp" "--stdio"))))
   :mode "\\.kts?\\'")
 
 (use-package lua-ts-mode
   :if (treesit-available-p)
   :custom (lua-ts-indent-offset 2)
-  :config
-  (with-eval-after-load 'eglot
-    (add-to-list 'eglot-server-programs '(lua-ts-mode . ("emmylua_ls"))))
   :interpreter "\\<lua\\(?:jit\\)?")
 
 (use-package neocaml
   :if (treesit-available-p)
-  :hook
-  (neocaml-base-mode . neocaml-utop-minor-mode)
-  (neocaml-base-mode . neocaml-dune-interaction-mode)
-  (neocaml-dune-mode . neocaml-dune-interaction-mode)
-  (neocaml-opam-mode . neocaml-dune-interaction-mode)
-  :config
-  (with-eval-after-load 'eglot
-    (add-to-list 'eglot-server-programs
-                 '(((neocaml-mode :language-id "ocaml")
-                    (neocaml-interface-mode :language-id "ocaml.interface"))
-                   . ("ocamllsp"))))
+  :defer t)
+
+(use-package neocaml-utop
+  :ensure nil
+  :if (and (treesit-available-p) (locate-library "neocaml-utop"))
+  :hook (neocaml-base-mode . neocaml-utop-minor-mode)
+  :bind (:map neocaml-utop-minor-mode-map
+              ("C-c C-x C-j" . neocaml-utop-switch-to-utop)))
+
+(use-package neocaml-repl
+  :ensure nil
+  :if (and (treesit-available-p) (not (locate-library "neocaml-utop")))
+  :hook (neocaml-base-mode . neocaml-repl-minor-mode)
   :bind (:map neocaml-repl-minor-mode-map
-              :package neocaml-repl
               ("C-c C-x C-j" . neocaml-repl-switch-to-repl)))
 
+(use-package neocaml-dune-interaction
+  :ensure nil
+  :if (treesit-available-p)
+  :hook ((neocaml-base-mode neocaml-dune-mode neocaml-opam-mode)
+         . neocaml-dune-interaction-mode))
+
 (use-package ocaml-eglot
-  :after (eglot neocaml)
-  :config (ocaml-eglot-mode +1))
+  :if (treesit-available-p)
+  :hook (neocaml-base-mode . ocaml-eglot-mode))
 
 (use-package nix-ts-mode
   :if (treesit-available-p)
@@ -1631,10 +1582,6 @@ sexp before point and insert output into current position."
   :custom
   (python-indent-guess-indent-offset nil)
   (python-indent-offset 4)
-  :config
-  (with-eval-after-load 'eglot
-    (add-to-list 'eglot-server-programs
-                 '((python-mode python-ts-mode) . ("ty" "server"))))
   :mode ("\\.[cir]py\\'" . python-mode))
 
 (use-package racket-mode
@@ -1651,12 +1598,6 @@ sexp before point and insert output into current position."
 
 (use-package typescript-ts-mode
   :if (treesit-available-p)
-  :config
-  (with-eval-after-load 'eglot
-    (add-to-list 'eglot-server-programs
-                 '(((tsx-ts-mode :language-id "typescriptreact")
-                    (typescript-ts-mode :language-id "typescript"))
-                   . ("tsc" "--lsp" "--stdio"))))
   :mode ("\\.[cm]ts\\'" . typescript-ts-mode-maybe))
 
 (use-package vue-ts-mode
@@ -1669,29 +1610,46 @@ sexp before point and insert output into current position."
 (use-package zig-ts-mode
   :vc (:url "https://codeberg.org/meow_king/zig-ts-mode")
   :if (treesit-available-p)
-  :config
-  (with-eval-after-load 'eglot
-    (add-to-list 'eglot-server-programs '(zig-ts-mode . ("zls"))))
   :defer t)
 
-;;;; Lsp
+;;;; LSP
 
 (use-package eglot
-  :bind (("C-c l l" . eglot)
-         ("C-c l a" . eglot-code-actions)
-         ("C-c l c" . eglot-show-workspace-configuration)
-         ("C-c l d" . eglot-find-declaration)
-         ("C-c l f" . eglot-format)
-         ("C-c l h" . eldoc)
-         ("C-c l i" . eglot-find-implementation)
-         ("C-c l n" . eglot-rename)
-         ("C-c l q" . eglot-shutdown)
-         ("C-c l t" . eglot-find-typeDefinition)
-         ("C-c l L" . eglot-events-buffer)
-         ("C-c l R" . eglot-reconnect)
-         ("C-c l Q" . eglot-shutdown-all))
+  :bind
+  (:prefix-map my-eglot-map
+   :prefix "C-c l"
+   ("l" . eglot)
+   ("a" . eglot-code-actions)
+   ("c" . eglot-show-workspace-configuration)
+   ("d" . eglot-find-declaration)
+   ("f" . eglot-format)
+   ("h" . eldoc)
+   ("i" . eglot-find-implementation)
+   ("n" . eglot-rename)
+   ("q" . eglot-shutdown)
+   ("t" . eglot-find-typeDefinition)
+   ("L" . eglot-events-buffer)
+   ("R" . eglot-reconnect)
+   ("Q" . eglot-shutdown-all))
 
   :config
+  (dolist (server
+           '((haskell-ts-mode . ("haskell-language-server-wrapper" "--lsp"))
+             (((js-mode :language-id "javascript")
+               (js-ts-mode :language-id "javascript"))
+              . ("tsc" "--lsp" "--stdio"))
+             (kotlin-ts-mode . ("kotlin-lsp" "--stdio"))
+             (lua-ts-mode . ("emmylua_ls"))
+             (((neocaml-mode :language-id "ocaml")
+               (neocaml-interface-mode :language-id "ocaml.interface"))
+              . ("ocamllsp"))
+             ((python-mode python-ts-mode) . ("ty" "server"))
+             (((tsx-ts-mode :language-id "typescriptreact")
+               (typescript-ts-mode :language-id "typescript"))
+              . ("tsc" "--lsp" "--stdio"))
+             (typst-ts-mode . ("tinymist"))
+             (zig-ts-mode . ("zls"))))
+    (add-to-list 'eglot-server-programs server))
 
   (setq-default eglot-workspace-configuration
                 `( :gopls ( :usePlaceholders t
@@ -2016,7 +1974,8 @@ KEEP is one of `upper', `base', `lower'."
 
 (use-package corfu-popupinfo
   :ensure nil
-  :hook (corfu-mode . corfu-popupinfo-mode)
+  :hook (global-corfu-mode . (lambda ()
+                              (corfu-popupinfo-mode (if global-corfu-mode 1 -1))))
   :bind (:map corfu-map
               ("M-n" . corfu-popupinfo-scroll-up)
               ("M-p" . corfu-popupinfo-scroll-down)
@@ -2116,6 +2075,8 @@ KEEP is one of `upper', `base', `lower'."
   :vc (:url "https://github.com/dalugm/workspaces")
   :preface
   (defvar consult-buffer-list-function)
+  (defvar consult-buffer-sources)
+  (defvar consult-source-buffer)
   :bind (("C-c C-w" . workspaces-prefix-map)
          ("C-c w b" . workspaces-switch-to-buffer)
          ("C-c w B" . workspaces-switch-buffer-and-tab)
@@ -2131,7 +2092,8 @@ KEEP is one of `upper', `base', `lower'."
     (defvar my-consult-source-workspace
       (append (list :name "Workspace Buffers"
                     :narrow ?w
-                    :enabled (lambda () workspaces-mode)
+                    :enabled (lambda ()
+                               (and workspaces-mode (fboundp 'workspaces-buffer-list)))
                     :items (lambda ()
                              (let ((consult-buffer-list-function #'workspaces-buffer-list))
                                (funcall (plist-get consult-source-buffer :items)))))
@@ -2197,7 +2159,7 @@ KEEP is one of `upper', `base', `lower'."
 
   :custom
   ;; (orderless-style-dispatchers '(orderless-affix-dispatch))
-  ;; (orderless-component-separator #'orderless-escapable-split-on-space)
+  ;; (orderless-component-separator #'orderless-escapable-split)
   (orderless-matching-styles '(orderless-literal my-orderless-zh-regexp))
   (completion-styles '(orderless basic))
   (completion-category-overrides '((file (styles partial-completion))))
@@ -2213,14 +2175,12 @@ KEEP is one of `upper', `base', `lower'."
   (declare-function consult-register-window
                     "consult-register"
                     (buffer &optional show-empty pred))
-  (declare-function consult--directory-prompt "consult" (prompt dir))
-  (declare-function consult--find-make-builder "consult" (paths))
-  (declare-function consult--find "consult" (prompt builder initial))
   (declare-function zh-lib-build-regexp-string
                     "zh-lib"
                     (str &rest args))
 
   (defvar w32-quote-process-args)
+  (defvar consult-find-args)
 
   (defcustom my-consult-zh-prefix ?:
     "The prefix character when using consult to search Zhongwen."
@@ -2239,18 +2199,21 @@ KEEP is one of `upper', `base', `lower'."
                input)
              type ignore-case))
 
-  (defun my--consult-find-win (&optional dir initial)
-    "Use `consult-find' on Windows.
+  (defun my--consult-find-win (fn &rest args)
+    "Run FN with ARGS using the configured find program on Windows.
 
 URL `https://github.com/minad/consult/issues/475'."
-    (pcase-let* ((w32-quote-process-args ?\\) ; or (w32-quote-process-args ?*)
-                 (consult-find-args (string-join
-                                     (push find-program (cdr (string-split consult-find-args)))
-                                     " "))
-                 (`(,prompt ,paths ,dir) (consult--directory-prompt "Find" dir))
-                 (default-directory dir)
-                 (builder (consult--find-make-builder paths)))
-      (find-file (consult--find prompt builder initial))))
+    (require 'grep)
+    (let* ((w32-quote-process-args ?\\)
+           (parts (ensure-list consult-find-args))
+           (first (car parts))
+           (consult-find-args
+            (cons (combine-and-quote-strings
+                   (cons find-program
+                         (when (stringp first)
+                           (cdr (split-string-and-unquote first)))))
+                  (cdr parts))))
+      (apply fn args)))
 
   :init
 
@@ -2340,7 +2303,7 @@ URL `https://github.com/minad/consult/issues/475'."
               :around #'my--consult-default-regexp-compiler-zh)
 
   (when (eq system-type 'windows-nt)
-    (advice-add 'consult-find :override #'my--consult-find-win))
+    (advice-add 'consult-find :around #'my--consult-find-win))
 
   (consult-customize
    consult-theme :preview-key '(:debounce 0.5 any)))
@@ -2546,29 +2509,17 @@ URL `http://blog.binchen.org/posts/code-faster-by-extending-emacs-evil-text-obje
 ;;;;; Evil leader file
    ("<leader>ff" . find-file)
    ("<leader>fc" . my-copy-file-name)
-   ("<leader>fd" . my-delete-this-file)
+   ("<leader>fd" . my-delete-visited-file)
    ("<leader>fo" . my-open-file-externally)
-   ("<leader>fr" . my-rename-this-file)
+   ("<leader>fr" . rename-visited-file)
    ("<leader>f/" . find-file-other-window)
 ;;;;; Evil leader git
    ("<leader>gd" . magit-dispatch)
    ("<leader>gg" . magit-status)
    ("<leader>gf" . magit-file-dispatch)
    ("<leader>gs" . consult-git-grep)
-;;;;; Evil leader lsp
-   ("<leader>ll" . eglot)
-   ("<leader>la" . eglot-code-actions)
-   ("<leader>lc" . eglot-show-workspace-configuration)
-   ("<leader>ld" . eglot-find-declaration)
-   ("<leader>lf" . eglot-format)
-   ("<leader>lh" . eldoc)
-   ("<leader>li" . eglot-find-implementation)
-   ("<leader>ln" . eglot-rename)
-   ("<leader>lq" . eglot-shutdown)
-   ("<leader>lt" . eglot-find-typeDefinition)
-   ("<leader>lL" . eglot-events-buffer)
-   ("<leader>lR" . eglot-reconnect)
-   ("<leader>lQ" . eglot-shutdown-all)
+;;;;; Evil leader LSP
+   ("<leader>l" . my-eglot-map)
 ;;;;; Evil leader my custom
    ("<leader>mc" . my-avy-copy-thing-at-point)
    ("<leader>mD" . my-delete-visual-blank-lines)
@@ -2578,14 +2529,7 @@ URL `http://blog.binchen.org/posts/code-faster-by-extending-emacs-evil-text-obje
    ("<leader>mf" . my-load-default-font)
    ("<leader>mo" . my-occur-dwim)
    ("<leader>mp" . my-pangu-spacing-current-buffer)
-   ("<leader>mT" . my-load-default-theme)
-   ("<leader>mt" . my-load-theme)
    ("<leader>mx" . execute-extended-command)
-;;;;; Evil leader org
-   ("<leader>oa" . org-agenda)
-   ("<leader>ob" . org-switchb)
-   ("<leader>oc" . org-capture)
-   ("<leader>ot" . org-toggle-link-display)
 ;;;;; Evil leader search
    ("<leader>sf" . consult-fd)
    ("<leader>sF" . consult-find)
@@ -2604,8 +2548,6 @@ URL `http://blog.binchen.org/posts/code-faster-by-extending-emacs-evil-text-obje
 ;;;;; Evil leader toggle
    ("<leader>tA"  . abbrev-mode)
    ("<leader>ta"  . auto-fill-mode)
-   ("<leader>tD"  . darkroom-mode)
-   ("<leader>td"  . darkroom-tentative-mode)
    ("<leader>tff" . toggle-frame-fullscreen)
    ("<leader>tfm" . toggle-frame-maximized)
    ("<leader>tg"  . glasses-mode)
@@ -2615,7 +2557,6 @@ URL `http://blog.binchen.org/posts/code-faster-by-extending-emacs-evil-text-obje
    ("<leader>tk"  . visual-line-mode)
    ("<leader>tl"  . display-line-numbers-mode)
    ("<leader>ts"  . subword-mode)
-   ("<leader>tt"  . load-theme)
    ("<leader>tv"  . view-mode)
    ("<leader>tw"  . whitespace-mode)
 ;;;; Evil localleader
@@ -2651,8 +2592,8 @@ URL `http://blog.binchen.org/posts/code-faster-by-extending-emacs-evil-text-obje
    ("<localleader>xp" . flymake-show-project-diagnostics)
 ;;;;; Evil localleader window
    ("<localleader>oo" . my-toggle-full-window)
-   ("<localleader>sa" . split-window-vertically)
-   ("<localleader>sd" . split-window-horizontally)
+   ("<localleader>sa" . split-window-below)
+   ("<localleader>sd" . split-window-right)
    ("<localleader>sh" . split-window-below)
    ("<localleader>sq" . delete-window)
    ("<localleader>sv" . split-window-right)
@@ -2689,7 +2630,7 @@ URL `http://blog.binchen.org/posts/code-faster-by-extending-emacs-evil-text-obje
 
 (use-package evil-zh
   :vc (:url "https://github.com/dalugm/evil-zh")
-  :hook (evil-mode . evil-zh-mode))
+  :hook (evil-mode . (lambda () (evil-zh-mode (if evil-mode 1 -1)))))
 
 (use-package evil-surround
   :after evil
@@ -2973,7 +2914,9 @@ URL `https://kitchingroup.cheme.cmu.edu/blog/2016/11/06/Justifying-LaTeX-preview
    ("C-c o l" . org-store-link)
    ("C-c o o" . org-open-at-point-global)
    ("C-c o p" . org-promote-subtree)
-   ("C-c o t" . org-toggle-link-display))
+   ("C-c o t" . org-toggle-link-display)
+   ("<leader>ob" . org-switchb)
+   ("<leader>ot" . org-toggle-link-display))
 
   :custom
 
@@ -3048,10 +2991,6 @@ URL `https://kitchingroup.cheme.cmu.edu/blog/2016/11/06/Justifying-LaTeX-preview
                     "ob-core"
                     (&optional insert info hash))
   (declare-function org-babel-result-end "ob-core" ())
-  (declare-function org-babel-get-src-block-info
-                    "ob-core"
-                    (&optional no-eval datum))
-  (declare-function org-babel-do-load-languages "org" (sym value))
 
   (defun my-org-babel-highlight-result ()
     "Highlight the result of the current source block.
@@ -3066,22 +3005,7 @@ Adapt from `org-babel-remove-result'."
            (1+ (match-end 0))
            (progn (forward-line) (org-babel-result-end)))))))
 
-  (defun my--org-babel-execute-src-block-lazy-load-languages
-      (fn &optional arg info params executor-type)
-    "Load Org Babel languages when needed."
-    (let* ((info (or info (org-babel-get-src-block-info)))
-           (language (car info))
-           (language-symbol (and language (intern language)))
-           (lang-cons (assq language-symbol org-babel-load-languages)))
-      (when (and language-symbol (not (cdr lang-cons)))
-        (add-to-list 'org-babel-load-languages (cons language-symbol t))
-        (org-babel-do-load-languages 'org-babel-load-languages
-                                     org-babel-load-languages))
-      (funcall fn arg info params executor-type)))
-  :config
-  (add-hook 'org-babel-after-execute-hook #'my-org-babel-highlight-result)
-  (advice-add 'org-babel-execute-src-block
-              :around #'my--org-babel-execute-src-block-lazy-load-languages)
+  :hook (org-babel-after-execute . my-org-babel-highlight-result)
   :custom (org-confirm-babel-evaluate nil))
 
 (use-package ob-lisp
@@ -3101,32 +3025,33 @@ Adapt from `org-babel-remove-result'."
 (use-package org-archive
   :ensure nil
   :defer t
+  :preface
+  (defvar org-map-continue-from)
+  (declare-function org-map-entries "org" (func &optional match scope &rest skip))
+  (declare-function org-entry-is-done-p "org" ())
+  (declare-function org-archive-subtree "org-archive" (&optional find-done))
+
+  (defun my-org-archive-done-tasks ()
+    "Archive all completed subtrees in the current Org file."
+    (interactive)
+    (unless (derived-mode-p 'org-mode)
+      (user-error "Not in an Org buffer"))
+    (require 'org-archive)
+    (org-map-entries
+     (lambda ()
+       (when (org-entry-is-done-p)
+         (org-archive-subtree)
+         (setq org-map-continue-from (point))))
+     nil 'file))
+
   :custom
   (org-archive-mark-done nil)
-  (org-archive-location "%s_archive::* Archive")
-  :config
-  (defun my-org-archive-done-tasks ()
-    "Archive DONE tasks."
-    (interactive)
-    (org-map-entries
-     (lambda ()
-       (org-archive-subtree)
-       (setq org-map-continue-from (outline-previous-heading)))
-     "/DONE" 'file)
-    (org-map-entries
-     (lambda ()
-       (org-archive-subtree)
-       (setq org-map-continue-from (outline-previous-heading)))
-     "/ABORT" 'file)
-    (org-map-entries
-     (lambda ()
-       (org-archive-subtree)
-       (setq org-map-continue-from (outline-previous-heading)))
-     "/CANCELLED" 'file)))
+  (org-archive-location "%s_archive::* Archive"))
 
 (use-package org-agenda
   :ensure nil
-  :bind ("C-c o a" . org-agenda))
+  :bind (("C-c o a" . org-agenda)
+         ("<leader>oa" . org-agenda)))
 
 (use-package org-capture
   :ensure nil
@@ -3192,7 +3117,8 @@ Adapt from `org-babel-remove-result'."
       "* %^{book name}\n   %u\n"
       :clock-in t :clock-resume t)))
 
-  :bind ("C-c o c" . org-capture))
+  :bind (("C-c o c" . org-capture)
+         ("<leader>oc" . org-capture)))
 
 (use-package ox-latex
   :ensure nil
@@ -3258,9 +3184,6 @@ Adapt from `org-babel-remove-result'."
   :custom (typst-ts-indent-offset 2)
   :config
   (my--treesit-ensure-grammar 'typst '("https://github.com/uben0/tree-sitter-typst"))
-
-  (with-eval-after-load 'eglot
-    (add-to-list 'eglot-server-programs '(typst-ts-mode . ("tinymist"))))
   :defer t)
 
 (use-package asciidoc-mode
@@ -3278,7 +3201,6 @@ Adapt from `org-babel-remove-result'."
   :config (elfeed-org))
 
 (use-package emureader
-  :if (display-graphic-p)
   :defer t)
 
 (use-package logview
@@ -3289,6 +3211,40 @@ Adapt from `org-babel-remove-result'."
   :bind ("C-c t x" . xiaoshuo-mode))
 
 ;;; Theme
+
+(use-package custom
+  :ensure nil
+  :preface
+  (defun my-load-theme (x)
+    "Disable current theme and load theme X."
+    (interactive (list
+                  (completing-read
+                   "Choose a theme: "
+                   (mapcar #'symbol-name (custom-available-themes)))))
+    (let ((enabled-themes (copy-sequence custom-enabled-themes)))
+      (condition-case err
+          (progn
+            (mapc #'disable-theme custom-enabled-themes)
+            (load-theme (intern x) t))
+        (error
+         (mapc #'disable-theme custom-enabled-themes)
+         (mapc (lambda (theme) (load-theme theme t))
+               (reverse enabled-themes))
+         (message "Problem loading theme %s: %s"
+                  x (error-message-string err))))))
+
+  (defun my-load-default-theme ()
+    "Load default Emacs theme."
+    (interactive)
+    (mapc #'disable-theme custom-enabled-themes))
+
+  :bind
+  (("C-c t t" . load-theme)
+   ("C-c m t" . my-load-theme)
+   ("C-c m T" . my-load-default-theme)
+   ("<leader>tt" . load-theme)
+   ("<leader>mt" . my-load-theme)
+   ("<leader>mT" . my-load-default-theme)))
 
 (use-package modus-themes
   :defer t)
